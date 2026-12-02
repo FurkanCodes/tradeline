@@ -29,6 +29,7 @@ from typing import Any
 
 from tradeline.core.evals import CaseResult, EvalSpec
 from tradeline.core.llm import LLM
+from tradeline.core.workspace import LEADS_EVAL
 from tradeline.leads.enrich import FixtureProvider
 from tradeline.leads.models import TIERS, Assessment, LeadIn
 from tradeline.leads.pipeline import assess
@@ -41,7 +42,7 @@ def load_cases() -> list[dict[str, Any]]:
 
 
 def run(llm: LLM, case: dict[str, Any]) -> Assessment:
-    return assess(llm, LeadIn.model_validate(case["lead"]), FixtureProvider())
+    return assess(llm, LeadIn.model_validate(case["lead"]), FixtureProvider(), ws=LEADS_EVAL)
 
 
 def _rank(tier: str | None) -> int | None:

@@ -34,5 +34,5 @@ def get_settings() -> Settings:
         confirm_secret=local_secret("confirm_secret"),
         max_upload_bytes=int(os.environ.get("MAX_UPLOAD_BYTES", str(5 * 1024 * 1024))),
         review_confidence=float(os.environ.get("REVIEW_CONFIDENCE", "0.8")),
-        demo_data=os.environ.get("TRADELINE_DEMO_DATA", "1") != "0",
+        demo_data=os.environ.get("TRADELINE_DEMO_DATA", "0") == "1",
     )

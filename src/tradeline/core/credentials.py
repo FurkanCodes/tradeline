@@ -43,6 +43,12 @@ CREDENTIALS: dict[str, CredentialSpec] = {
         label="Shopify Admin API access token", env="SHOPIFY_ACCESS_TOKEN",
         help="Lets store ops read orders and stock from your Shopify store instead of the demo store.",
         pattern=r"shp[a-z]{2}_[A-Za-z0-9]{16,}", pattern_hint="Shopify Admin API tokens start with shpat_"),
+    "smtp_password": CredentialSpec(
+        label="SMTP password", env="SMTP_PASSWORD",
+        help="For sending approved quotes and replies. With Google or Microsoft 365, use an app password."),
+    "imap_password": CredentialSpec(
+        label="IMAP password", env="IMAP_PASSWORD",
+        help="For reading quote requests from your inbox. With Google or Microsoft 365, use an app password."),
 }
 
 
@@ -61,6 +67,15 @@ CONFIG: dict[str, ConfigSpec] = {
     "storeops_backend": ConfigSpec("Store for store ops", "STOREOPS_BACKEND", "demo", choices=("demo", "shopify")),
     "shopify_shop": ConfigSpec("Shopify store domain", "SHOPIFY_SHOP", "",
                                pattern=r"[a-z0-9][a-z0-9\-]*\.myshopify\.com"),
+    "smtp_host": ConfigSpec("SMTP server", "SMTP_HOST", "", pattern=r"[A-Za-z0-9.\-]{3,253}"),
+    "smtp_port": ConfigSpec("SMTP port", "SMTP_PORT", "587", choices=("587", "465", "25", "2525")),
+    "smtp_user": ConfigSpec("SMTP username", "SMTP_USER", "", pattern=r"[^\s]{1,254}"),
+    "smtp_from": ConfigSpec("Send as", "SMTP_FROM", "", pattern=r"[^\r\n]{3,254}"),
+    "imap_host": ConfigSpec("IMAP server", "IMAP_HOST", "", pattern=r"[A-Za-z0-9.\-]{3,253}"),
+    "imap_port": ConfigSpec("IMAP port", "IMAP_PORT", "993", choices=("993",)),
+    "imap_user": ConfigSpec("IMAP username", "IMAP_USER", "", pattern=r"[^\s]{1,254}"),
+    "imap_folder": ConfigSpec("Folder to read RFQs from", "IMAP_FOLDER", "INBOX", pattern=r"[^\r\n]{1,200}"),
+    "rfq_inbox_enabled": ConfigSpec("Read RFQs from the inbox", "RFQ_INBOX_ENABLED", "off", choices=("off", "on")),
 }
 
 _TTL = 5.0
@@ -191,7 +206,8 @@ def set_config(key: str, value: str, actor: str) -> None:
     if spec.choices and value not in spec.choices:
         raise CredentialError(f"{spec.label} must be one of {', '.join(spec.choices)}")
     if spec.pattern and value and not re.fullmatch(spec.pattern, value):
-        raise CredentialError(f"{spec.label} should look like your-store.myshopify.com")
+        hint = "your-store.myshopify.com" if key == "shopify_shop" else "a valid value"
+        raise CredentialError(f"{spec.label} should look like {hint}")
     with connect() as conn:
         conn.execute(
             """INSERT INTO app_config (key, value, updated_by) VALUES (%s, %s, %s)

@@ -4,6 +4,7 @@ import { AuthScreen } from "./pages/Auth";
 import { CatalogPage } from "./pages/Catalog";
 import { LeadsPage } from "./pages/Leads";
 import { OverviewPage } from "./pages/Overview";
+import { ProductsPage } from "./pages/Products";
 import { QuotesPage } from "./pages/Quotes";
 import { SettingsPage } from "./pages/Settings";
 import { StoreOpsPage } from "./pages/StoreOps";
@@ -14,6 +15,7 @@ const NAV: { path: string; label: string; count?: (c: Record<string, number>) =>
   { path: "overview", label: "Overview" },
   { path: "catalog", label: "Catalog", count: (c) => c.catalog_review },
   { path: "quotes", label: "Quotes", count: (c) => c.rfq_review },
+  { path: "products", label: "Price list" },
   { path: "leads", label: "Leads", count: (c) => c.leads_review },
   { path: "storeops", label: "Store ops", count: (c) => c.storeops_pending },
   { path: "settings", label: "Settings" },
@@ -65,10 +67,11 @@ function Shell({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     switch (page) {
       case "catalog": return <CatalogPage route={route} onChange={overview.reload} />;
       case "quotes": return <QuotesPage route={route} onChange={overview.reload} />;
+      case "products": return <ProductsPage />;
       case "leads": return <LeadsPage route={route} />;
       case "storeops": return <StoreOpsPage me={me} onChange={overview.reload} />;
-      case "settings": return <SettingsPage me={me} onChange={overview.reload} />;
-      default: return <OverviewPage data={overview.data} error={overview.error} />;
+      case "settings": return <SettingsPage me={me} route={route} onChange={overview.reload} />;
+      default: return <OverviewPage data={overview.data} error={overview.error} tick={overview.data} />;
     }
   })();
 

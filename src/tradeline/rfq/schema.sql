@@ -53,3 +53,21 @@ CREATE TABLE IF NOT EXISTS rfq_quotes (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS rfq_quotes_review ON rfq_quotes (status, created_at) WHERE status = 'needs_review';
+
+-- Imported catalogs (CSV): a display name, any extra columns as attributes, and when the row last changed.
+ALTER TABLE rfq_products ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT '';
+ALTER TABLE rfq_products ADD COLUMN IF NOT EXISTS attributes JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE rfq_products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+-- rfq_customers.domain is the account key: an email domain ("acme.com") or one buyer's address
+-- ("buyer@acme.com"); an address wins over its domain.
+ALTER TABLE rfq_customers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+-- Contract (net) prices per customer and SKU, per selling unit. They replace quantity breaks and
+-- the customer's discount for that SKU.
+CREATE TABLE IF NOT EXISTS rfq_contract_prices (
+    customer   TEXT NOT NULL REFERENCES rfq_customers (domain) ON DELETE CASCADE,
+    sku        TEXT NOT NULL,
+    unit_price NUMERIC(12, 2) NOT NULL CHECK (unit_price >= 0),
+    PRIMARY KEY (customer, sku)
+);

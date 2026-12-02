@@ -4,16 +4,20 @@ import type { RfqDetail, RfqRow } from "../types";
 import { Card, Empty, Loading, PageHead, Spinner, Status, ago, go, human, money, useAction, useApi, useToast, usd } from "../ui";
 
 type Sample = { id: string; sender: string; subject: string; body: string };
+// Fields this page reads that the shared types don't declare yet.
+type Sent = { to_addr: string; subject: string; body: string; message_id: string; sent_by: string; at: string };
+type Detail = RfqDetail & { sent: Sent | null; reply_subject: string; message_id: string | null; created_by: string };
+type Row = RfqRow & { sent_at?: string | null; created_by?: string };
 
 export function QuotesPage({ route, onChange }: { route: string[]; onChange: () => void }) {
   if (route[1]) return <QuoteView id={route[1]} onChange={onChange} />;
   return <QuotesHome onChange={onChange} />;
 }
 
-const inFlight = (rows: RfqRow[]) => rows.some((r) => r.status === "queued" || r.status === "processing");
+const inFlight = (rows: Row[]) => rows.some((r) => r.status === "queued" || r.status === "processing");
 
 function QuotesHome({ onChange }: { onChange: () => void }) {
-  const rows = useApi<RfqRow[]>("/rfq", { pollMs: 2500, shouldPoll: inFlight });
+  const rows = useApi<Row[]>("/rfq", { pollMs: 2500, shouldPoll: inFlight });
   const samples = useApi<Sample[]>("/api/samples/rfq");
   const [form, setForm] = useState({ sender: "", subject: "", body: "" });
   const { busy, run } = useAction();
@@ -85,10 +89,12 @@ function QuotesHome({ onChange }: { onChange: () => void }) {
                   <tr key={r.id} className="click" onClick={() => go(`quotes/${r.id}`)}>
                     <td>
                       <a href={`#/quotes/${r.id}`}>{r.customer ?? r.sender}</a>
-                      <div className="muted small-text">{r.subject || "(no subject)"} · {ago(r.received_at)}</div>
+                      <div className="muted small-text">
+                        {r.subject || "(no subject)"} · {r.created_by === "inbox" ? "by email · " : ""}{ago(r.received_at)}
+                      </div>
                     </td>
                     <td>
-                      <Status value={r.quote_status ?? r.status} />
+                      {r.sent_at ? <span className="pill ok">Sent</span> : <Status value={r.quote_status ?? r.status} />}
                       {!!r.flag_count && r.quote_status !== "approved" && (
                         <div className="muted small-text">{r.flag_count} to check</div>
                       )}
@@ -106,7 +112,7 @@ function QuotesHome({ onChange }: { onChange: () => void }) {
 }
 
 function QuoteView({ id, onChange }: { id: string; onChange: () => void }) {
-  const rfq = useApi<RfqDetail>(`/rfq/${id}`, {
+  const rfq = useApi<Detail>(`/rfq/${id}`, {
     pollMs: 2000, shouldPoll: (r) => r.status === "queued" || r.status === "processing",
   });
   const { busy, run } = useAction();
@@ -209,6 +215,9 @@ function QuoteView({ id, onChange }: { id: string; onChange: () => void }) {
                     </tfoot>
                   </table>
                 </Card>
+                {q.status === "approved" && (
+                  <SendCard rfq={r} onSent={() => { void rfq.reload(); onChange(); }} />
+                )}
                 {q.reply && (
                   <Card title="Draft reply" right={<button className="small" onClick={copyReply}>Copy</button>}>
                     <p style={{ fontWeight: 600, marginBottom: 8 }}>{q.reply.subject}</p>
@@ -222,5 +231,56 @@ function QuoteView({ id, onChange }: { id: string; onChange: () => void }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Email the approved reply to the requester: edit subject and body, confirm, send once. */
+function SendCard({ rfq, onSent }: { rfq: Detail; onSent: () => void }) {
+  const { busy, run } = useAction();
+  const [edit, setEdit] = useState<{ subject: string; body: string } | null>(null);
+  const sent = rfq.sent;
+  if (sent) {
+    return (
+      <Card title="Sent to customer" right={<span className="pill ok">Sent {ago(sent.at)}</span>}>
+        <p className="small-text">
+          To <strong>{sent.to_addr}</strong> by {sent.sent_by} · {new Date(sent.at).toLocaleString()}
+        </p>
+        <p style={{ fontWeight: 600, margin: "8px 0" }}>{sent.subject}</p>
+        <div className="reply">{sent.body}</div>
+      </Card>
+    );
+  }
+  const draft = edit ?? { subject: rfq.reply_subject, body: rfq.quote?.reply?.body ?? "" };
+  const set = (k: "subject" | "body") => (e: { target: { value: string } }) => setEdit({ ...draft, [k]: e.target.value });
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!window.confirm(`Send this quote to ${rfq.sender} now? It goes out from your company mailbox and cannot be unsent.`)) return;
+    const res = await run("send", () => api(`/rfq/${rfq.id}/send`, { json: draft }), `Quote sent to ${rfq.sender}`);
+    if (res) onSent();
+  };
+  return (
+    <Card title="Send to customer" sub={`To ${rfq.sender}${rfq.message_id ? " · as a reply in their email thread" : ""}`}>
+      <form onSubmit={send}>
+        <div className="field">
+          <label htmlFor="send-subj">Subject</label>
+          <input id="send-subj" type="text" required maxLength={500} value={draft.subject} onChange={set("subject")} />
+        </div>
+        <div className="field">
+          <label htmlFor="send-body">Message</label>
+          <textarea id="send-body" className="prose" required rows={14} style={{ minHeight: 260 }} value={draft.body}
+                    onChange={set("body")} />
+          {edit && edit.body !== (rfq.quote?.reply?.body ?? "") && (
+            <p className="hint">Edited: prices you type here are not re-checked against the quote.</p>
+          )}
+        </div>
+        <div className="row">
+          <button className="primary" disabled={!!busy || !draft.body.trim() || !draft.subject.trim()}>
+            {busy === "send" && <Spinner />} Send to customer
+          </button>
+          {edit && <button type="button" onClick={() => setEdit(null)} disabled={!!busy}>Reset to draft</button>}
+        </div>
+        <p className="hint">Sending needs SMTP settings in Settings → Email. Each quote is sent once.</p>
+      </form>
+    </Card>
   );
 }

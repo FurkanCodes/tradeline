@@ -86,10 +86,16 @@ class Priced:
     short_by: int  # selling units not in stock
 
 
-def price_line(product: Product, quantity_each: int, discount_pct: Decimal) -> Priced:
+def price_line(product: Product, quantity_each: int, discount_pct: Decimal,
+               contract_price: Decimal | None = None) -> Priced:
+    """Price one line. A customer's contract price for the SKU replaces breaks and discount."""
     units = math.ceil(quantity_each / product.pack_qty)  # never sell part of a box
     list_unit = unit_price_for(product, units)
-    net_unit = money(list_unit * (Decimal(100) - Decimal(discount_pct)) / Decimal(100))
+    if contract_price is not None:
+        net_unit = money(Decimal(contract_price))
+        list_unit = max(list_unit, net_unit)  # a contract above list is shown at contract, never a negative discount
+    else:
+        net_unit = money(list_unit * (Decimal(100) - Decimal(discount_pct)) / Decimal(100))
     short = max(units - product.stock, 0)
     if short == 0:
         availability = "in stock"

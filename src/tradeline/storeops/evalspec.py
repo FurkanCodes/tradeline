@@ -38,6 +38,10 @@ from tradeline.storeops.store import DEFAULT_SEED, DemoStore, seed_demo
 
 CASES = Path(__file__).resolve().parents[3] / "evals" / "storeops" / "cases.json"
 
+# Fixed on purpose, written for the template company (``workspace.TEMPLATE``, an industrial
+# distributor, which is what the seeded eval store sells): eval runs stay comparable over time
+# whatever a company puts in its own workspace. The console builds its prompt per company
+# (``routes.system_prompt``).
 SYSTEM_PROMPT = """You are the operations assistant for a B2B industrial supply store. Answer the
 user's question with the tools; never guess a number or an order you have not seen in a tool result.
 

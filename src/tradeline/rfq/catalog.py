@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -44,23 +44,34 @@ class Product:
     price_breaks: tuple[PriceBreak, ...]
     stock: int
     lead_time_days: int
+    name: str = ""
+    attributes: dict[str, str] = field(default_factory=dict, hash=False, compare=False)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> Product:
         return cls(
-            sku=d["sku"], mpn=d["mpn"], manufacturer=d["manufacturer"], aliases=tuple(d.get("aliases") or ()),
-            description=d["description"], uom=d.get("uom", "ea"), pack_qty=int(d.get("pack_qty", 1)),
+            sku=d["sku"], mpn=d.get("mpn") or "", manufacturer=d.get("manufacturer") or "",
+            aliases=tuple(d.get("aliases") or ()),
+            description=d.get("description") or d.get("name") or "", uom=d.get("uom") or "ea",
+            pack_qty=int(d.get("pack_qty") or 1),
             list_price=Decimal(str(d["list_price"])),
             price_breaks=tuple(sorted((PriceBreak(int(b["min_qty"]), Decimal(str(b["unit_price"])))
                                        for b in d.get("price_breaks") or ()), key=lambda b: b.min_qty)),
-            stock=int(d.get("stock", 0)), lead_time_days=int(d.get("lead_time_days", 0)),
+            stock=int(d.get("stock") or 0), lead_time_days=int(d.get("lead_time_days") or 0),
+            name=d.get("name") or "", attributes={str(k): str(v) for k, v in (d.get("attributes") or {}).items()},
         )
 
     def card(self) -> dict[str, Any]:
         """What the matching agent may see: identity and specs, deliberately no prices."""
         sold_as = "each" if self.pack_qty == 1 else f"{self.uom} of {self.pack_qty}"
-        return {"sku": self.sku, "manufacturer": self.manufacturer, "mpn": self.mpn,
-                "cross_references": list(self.aliases), "description": self.description, "sold_as": sold_as}
+        card: dict[str, Any] = {"sku": self.sku}
+        if self.name:
+            card["name"] = self.name
+        card |= {"manufacturer": self.manufacturer, "mpn": self.mpn, "cross_references": list(self.aliases),
+                 "description": self.description, "sold_as": sold_as}
+        if self.attributes:
+            card["attributes"] = dict(self.attributes)
+        return card
 
 
 def norm_pn(text: str) -> str:
@@ -105,7 +116,8 @@ class CatalogIndex:
             keys = {k for k in (norm_pn(x) for x in (p.sku, p.mpn, *p.aliases)) if k}
             for k in keys:
                 self._keys.setdefault(k, set()).add(p.sku)
-            doc = " ".join((p.sku, p.manufacturer, p.mpn, *p.aliases, p.description))
+            doc = " ".join((p.sku, p.name, p.manufacturer, p.mpn, *p.aliases, p.description,
+                            *p.attributes.values()))
             self._docs.append((p, set(_tokens(doc)), keys))
 
     def __len__(self) -> int:
@@ -149,9 +161,11 @@ def customers_from_file(path: Path = CATALOG_JSON) -> dict[str, Customer]:
 
 
 def customer_for(sender: str, customers: dict[str, Customer]) -> Customer:
-    """Known account by email domain; anyone else is quoted at list price."""
-    domain = sender.rsplit("@", 1)[-1].strip().lower()
-    return customers.get(domain) or Customer(domain=domain, name=domain, tier="unknown", discount_pct=Decimal("0"))
+    """Known account by the buyer's address, else by email domain; anyone else is quoted at list price."""
+    address = sender.strip().lower()
+    domain = address.rsplit("@", 1)[-1]
+    return (customers.get(address) or customers.get(domain)
+            or Customer(domain=domain, name=domain, tier="unknown", discount_pct=Decimal("0")))
 
 
 def seed_catalog(path: Path = CATALOG_JSON) -> int:
@@ -191,8 +205,15 @@ def load_index() -> CatalogIndex:
 
 
 def find_customer(sender: str) -> Customer:
-    domain = sender.rsplit("@", 1)[-1].strip().lower()
+    """The account for a sender, with its contract prices: an exact address beats its domain."""
+    address = sender.strip().lower()
+    domain = address.rsplit("@", 1)[-1]
     with connect() as conn:
-        row = conn.execute("SELECT domain, name, tier, discount_pct FROM rfq_customers WHERE domain = %s",
-                           (domain,)).fetchone()
-    return Customer.model_validate(row) if row else customer_for(sender, {})
+        row = conn.execute(
+            """SELECT domain, name, tier, discount_pct FROM rfq_customers WHERE domain IN (%s, %s)
+               ORDER BY (domain = %s) DESC LIMIT 1""", (address, domain, address)).fetchone()
+        if row is None:
+            return customer_for(sender, {})
+        prices = conn.execute("SELECT sku, unit_price FROM rfq_contract_prices WHERE customer = %s",
+                              (row["domain"],)).fetchall()
+    return Customer.model_validate({**row, "contract_prices": {p["sku"]: p["unit_price"] for p in prices}})

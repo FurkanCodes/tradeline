@@ -1,7 +1,14 @@
+import { useEffect } from "react";
 import type { Overview } from "../types";
-import { Card, Empty, PageHead, ago, go, human, usd } from "../ui";
+import { Card, Empty, PageHead, ago, go, human, usd, useApi } from "../ui";
+import { SetupChecklist, type SetupData } from "./Workspace";
 
-export function OverviewPage({ data, error }: { data: Overview | null; error: string | null }) {
+export function OverviewPage({ data, error, tick }: { data: Overview | null; error: string | null; tick: unknown }) {
+  const setup = useApi<SetupData>("/api/setup");
+  const reloadSetup = setup.reload;
+  useEffect(() => {
+    void reloadSetup();
+  }, [tick, reloadSetup]);
   if (error) return <div className="empty" role="alert">Couldn't load the overview: {error}</div>;
   if (!data) return null;
   const c = data.counts;
@@ -12,7 +19,6 @@ export function OverviewPage({ data, error }: { data: Overview | null; error: st
     { n: c.storeops_pending, l: "Store changes waiting", to: "storeops" },
   ];
   const running = c.catalog_running + c.rfq_running + c.leads_running;
-  const firstRun = !data.activity.some((a) => !/^(user|credential|config)\./.test(a.action));
   return (
     <div className="stack">
       <PageHead
@@ -27,26 +33,7 @@ export function OverviewPage({ data, error }: { data: Overview | null; error: st
           </a>
         ))}
       </div>
-      {firstRun && (
-        <Card title="Get started">
-          <ol className="steps">
-            <li className={data.ai_ready ? "done" : ""}>
-              Add your Anthropic API key in <a href="#/settings">Settings</a>.
-            </li>
-            <li>
-              In <a href="#/catalog">Catalog</a>, run the sample supplier feed. Claude turns messy rows into product
-              pages, and sends you the rows it can't verify.
-            </li>
-            <li>
-              In <a href="#/quotes">Quotes</a>, send a sample RFQ email to get a priced quote and a draft reply.
-            </li>
-            <li>
-              Ask the <a href="#/storeops">store-ops assistant</a> what's stuck or running low, then approve the
-              changes it proposes.
-            </li>
-          </ol>
-        </Card>
-      )}
+      {setup.data && <SetupChecklist setup={setup.data} />}
       <div className="split">
         <Card
           title="Claude"

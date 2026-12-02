@@ -187,7 +187,18 @@ def run_worker(stop=None, redis_client=None) -> None:
     consumer = f"{socket.gethostname()}-{os.getpid()}"
     logging.info("worker %s consuming %s", consumer, ", ".join(queues))
     waiting_logged = False
+    from tradeline.rfq import inbox  # RFQs by email
+    from tradeline.rfq.store import STREAM as RFQ_STREAM
+
+    inbox_poll_seconds = 60
+    next_inbox_poll = 0.0  # RFQs by email: check the inbox about once a minute, between jobs
     while stop is None or not stop.is_set():
+        if time.monotonic() >= next_inbox_poll:
+            next_inbox_poll = time.monotonic() + inbox_poll_seconds
+            try:
+                inbox.poll_once(queues[RFQ_STREAM])
+            except Exception:  # noqa: BLE001 - a mail server outage must not stop job processing
+                logging.exception("RFQ inbox poll failed; retrying in %ss", inbox_poll_seconds)
         try:
             if make_llm() is None:
                 if not waiting_logged:

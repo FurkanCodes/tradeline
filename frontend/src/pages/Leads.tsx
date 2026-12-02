@@ -3,6 +3,10 @@ import { api } from "../api";
 import type { LeadDetail, LeadRow } from "../types";
 import { Card, Empty, FileDrop, Highlight, Loading, PageHead, Spinner, Status, ago, go, human, useAction, useApi, useToast, usd } from "../ui";
 
+// What GET /leads/{id} adds on top of the shared LeadDetail type.
+type SentReply = { to: string; subject: string; body: string; at: string; sent_by: string; message_id: string };
+type Lead = LeadDetail & { sent: SentReply | null };
+
 const NEXT: Record<string, string> = {
   call_within_24h: "Call within 24 h",
   reply_and_qualify: "Reply and qualify",
@@ -98,17 +102,11 @@ function LeadsHome() {
 }
 
 function LeadView({ id }: { id: string }) {
-  const lead = useApi<LeadDetail>(`/leads/${id}`, { pollMs: 2500, shouldPoll: (l) => l.status === "queued" });
-  const toast = useToast();
+  const lead = useApi<Lead>(`/leads/${id}`, { pollMs: 2500, shouldPoll: (l) => l.status === "queued" });
   const l = lead.data;
   const s = l?.scoring?.score;
   const leadQuotes = s ? [...s.signals.filter((x) => x.source === "lead").map((x) => x.evidence), ...s.disqualifiers.map((d) => d.evidence)] : [];
   const pageQuotes = s ? s.signals.filter((x) => x.source === "company_page").map((x) => x.evidence) : [];
-  const copy = async () => {
-    if (!l?.reply) return;
-    await navigator.clipboard.writeText(`Subject: ${l.reply.subject}\n\n${l.reply.body}`);
-    toast("Reply copied");
-  };
   return (
     <div className="stack">
       <PageHead
@@ -177,20 +175,85 @@ function LeadView({ id }: { id: string }) {
                 </ul>
               </div>
             )}
-            {l.reply && (
-              <Card title="Draft reply" right={<button className="small" onClick={copy}>Copy</button>}>
-                <p style={{ fontWeight: 600, marginBottom: 8 }}>{l.reply.subject}</p>
-                <div className="reply">{l.reply.body}</div>
-                {l.reply.violations.length > 0 && (
-                  <ul className="issues" style={{ marginTop: 8 }}>
-                    {l.reply.violations.map((v) => <li key={v}>{v}</li>)}
-                  </ul>
-                )}
-              </Card>
+            {l.status !== "queued" && l.status !== "failed" && (
+              <ReplyCard key={`${l.id}:${l.status}`} lead={l} onSent={() => void lead.reload()} />
             )}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+/** The drafted reply, editable, sent once from the company mailbox (Settings → Email). */
+function ReplyCard({ lead, onSent }: { lead: Lead; onSent: () => void }) {
+  const [subject, setSubject] = useState(lead.reply?.subject ?? "");
+  const [body, setBody] = useState(lead.reply?.body ?? "");
+  const { busy, run } = useAction();
+  const toast = useToast();
+  const sent = lead.sent;
+
+  const copy = async () => {
+    const text = sent ? `Subject: ${sent.subject}
+
+${sent.body}` : `Subject: ${subject}
+
+${body}`;
+    await navigator.clipboard.writeText(text);
+    toast("Reply copied");
+  };
+  const send = async () => {
+    if (!body.trim()) return;
+    if (!window.confirm(`Send this reply to ${lead.lead.email} now? It goes out from your company mailbox and cannot be unsent.`)) return;
+    const res = await run("send", () =>
+      api<{ sent: SentReply }>(`/leads/${lead.id}/send-reply`, { json: { subject: subject.trim() || null, body } }),
+    );
+    if (res) {
+      toast(`Reply sent to ${res.sent.to}`);
+      onSent();
+    }
+  };
+
+  if (sent) {
+    return (
+      <Card title="Reply sent" sub={`To ${sent.to} by ${sent.sent_by} · ${ago(sent.at)} (${new Date(sent.at).toLocaleString()})`}
+            right={<button className="small" onClick={copy}>Copy</button>}>
+        <p style={{ fontWeight: 600, marginBottom: 8 }}>{sent.subject}</p>
+        <div className="reply">{sent.body}</div>
+      </Card>
+    );
+  }
+  if (!lead.reply && !lead.lead.email) return null;
+  return (
+    <Card
+      title={lead.reply ? "Draft reply" : "Reply"}
+      sub={lead.reply ? "Claude's draft. Edit it if you like, then send it or copy it into your own email." : "No draft for this lead. Write one if you want to answer."}
+      right={<button className="small" onClick={copy} disabled={!body.trim()}>Copy</button>}
+    >
+      {(lead.reply?.violations.length ?? 0) > 0 && (
+        <ul className="issues" style={{ marginBottom: 10 }}>
+          {lead.reply?.violations.map((v) => <li key={v}>{v}</li>)}
+        </ul>
+      )}
+      <div className="field">
+        <label htmlFor="reply-subject">Subject</label>
+        <input id="reply-subject" type="text" value={subject} maxLength={300} onChange={(e) => setSubject(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="reply-body">Message to {lead.lead.email}</label>
+        <textarea id="reply-body" className="prose" style={{ minHeight: 200 }} value={body} maxLength={20000}
+                  onChange={(e) => setBody(e.target.value)} />
+      </div>
+      <div className="row">
+        <button className="primary" onClick={send} disabled={!!busy || !body.trim()}>
+          {busy === "send" && <Spinner />} Send reply
+        </button>
+        {lead.reply && (subject !== lead.reply.subject || body !== lead.reply.body) && (
+          <button className="small" disabled={!!busy} onClick={() => { setSubject(lead.reply?.subject ?? ""); setBody(lead.reply?.body ?? ""); }}>
+            Reset to draft
+          </button>
+        )}
+      </div>
+    </Card>
   );
 }

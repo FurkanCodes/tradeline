@@ -17,9 +17,11 @@ from typing import Any
 from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+from tradeline.core import workspace
 from tradeline.core.db import connect
 from tradeline.core.llm import LLM
 from tradeline.core.queue import Queue
+from tradeline.core.workspace import Workspace
 from tradeline.leads.enrich import FixtureProvider, Provider, WebProvider
 from tradeline.leads.models import Assessment, LeadIn
 from tradeline.leads.pipeline import assess
@@ -78,8 +80,12 @@ def submit(queue: Queue, lead: LeadIn, source: str) -> dict[str, Any]:
     return {"lead_id": lead_id, "duplicate": not created, "status": row["status"]}
 
 
-def run_job(llm: LLM, payload: dict[str, Any], provider: Provider | None = None) -> None:
-    """Queue handler: assess one lead. A redelivered or retried job for a finished lead is a no-op."""
+def run_job(llm: LLM, payload: dict[str, Any], provider: Provider | None = None, ws: Workspace | None = None) -> None:
+    """Queue handler: assess one lead. A redelivered or retried job for a finished lead is a no-op.
+
+    The company's workspace (rubric, who we are) is loaded once per job, so a rubric edited in
+    the console applies to the next lead without a restart.
+    """
     lead_id = payload["lead_id"]
     with connect() as conn:
         row = conn.execute("SELECT lead, status FROM leads WHERE id = %s", (lead_id,)).fetchone()
@@ -89,7 +95,8 @@ def run_job(llm: LLM, payload: dict[str, Any], provider: Provider | None = None)
     if row["status"] not in RETRYABLE:
         return
     try:
-        result = assess(llm, LeadIn.model_validate(row["lead"]), provider or default_provider())
+        result = assess(llm, LeadIn.model_validate(row["lead"]), provider or default_provider(),
+                        ws or workspace.load())
     except Exception as exc:
         with connect() as conn:
             conn.execute("UPDATE leads SET status = 'failed', attempts = attempts + 1, error = %s, "

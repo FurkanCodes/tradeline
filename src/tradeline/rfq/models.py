@@ -87,10 +87,12 @@ class Flag(BaseModel):
 
 
 class Customer(BaseModel):
-    domain: str
+    domain: str  # account key: an email domain, or one buyer's full address
     name: str
     tier: str
     discount_pct: Decimal = Decimal("0")
+    # SKU -> net price per selling unit; replaces breaks and discount. Not stored on the quote.
+    contract_prices: dict[str, Decimal] = Field(default_factory=dict, exclude=True)
 
 
 class QuoteLine(BaseModel):

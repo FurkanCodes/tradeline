@@ -18,6 +18,7 @@ from decimal import Decimal
 
 from tradeline.core.llm import LLM, Usage
 from tradeline.core.settings import get_settings
+from tradeline.core.workspace import TEMPLATE, Workspace
 from tradeline.rfq.catalog import CatalogIndex
 from tradeline.rfq.extract import extract, has_opaque_attachments, source_text
 from tradeline.rfq.match import Match, match_line
@@ -43,27 +44,31 @@ def build_line(req: RequestedLine, match: Match, index: CatalogIndex, customer: 
     line.sell_uom, line.pack_qty = product.uom, product.pack_qty
     line.stock, line.lead_time_days = product.stock, product.lead_time_days
     if each is not None:
-        p = price_line(product, each, customer.discount_pct)
+        p = price_line(product, each, customer.discount_pct, customer.contract_prices.get(product.sku))
         line.units, line.list_unit_price, line.unit_price = p.units, p.list_unit_price, p.unit_price
         line.line_total, line.availability = p.line_total, p.availability
     return line
 
 
 def process_rfq(llm: LLM, rfq: RFQInput, index: CatalogIndex, customer: Customer, *,
-                review_confidence: float | None = None, workers: int = 4) -> Quote:
+                review_confidence: float | None = None, workers: int = 4, ws: Workspace | None = None) -> Quote:
+    """Quote one RFQ for the company in ``ws`` (``TEMPLATE`` when None: evals and tests)."""
+    ws = ws or TEMPLATE
+    currency = ws.profile.currency
     threshold = get_settings().review_confidence if review_confidence is None else review_confidence
     usage = Usage()
-    result = extract(llm, rfq)
+    result = extract(llm, rfq, ws)
     usage.add(result.usage)
     if not result.ok:
         why = f"model declined ({result.refusal_category})" if result.refused else "no usable output"
         return Quote(status="needs_review", customer=customer, lines=[], subtotal=ZERO, discount=ZERO, total=ZERO,
+                     currency=currency,
                      flags=[Flag(code="extraction_failed", message=f"could not read the request: {why}")],
                      usage=usage.as_dict())
     extraction = result.value
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        matches = list(pool.map(lambda req: match_line(llm, index, req), extraction.lines))
+        matches = list(pool.map(lambda req: match_line(llm, index, req, ws), extraction.lines))
     lines = []
     for req, m in zip(extraction.lines, matches, strict=True):
         usage.add(m.usage)
@@ -74,9 +79,10 @@ def process_rfq(llm: LLM, rfq: RFQInput, index: CatalogIndex, customer: Customer
     subtotal, discount, total = quote_totals(
         [(ln.list_unit_price, ln.units, ln.line_total) for ln in lines if ln.line_total is not None])
     quote = Quote(status="needs_review", customer=customer, lines=lines, flags=flags, subtotal=subtotal,
-                  discount=discount, total=total, requested_date=extraction.requested_date, extraction=extraction)
+                  discount=discount, total=total, currency=currency, requested_date=extraction.requested_date,
+                  extraction=extraction)
 
-    reply = draft_reply(llm, quote)
+    reply = draft_reply(llm, quote, ws)
     usage.add(reply.usage)
     if reply.ok:
         quote.reply = reply.value

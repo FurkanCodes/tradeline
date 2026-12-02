@@ -8,7 +8,8 @@ from uuid import UUID
 from psycopg.types.json import Jsonb
 
 from tradeline.catalog.models import EnrichedProduct, SupplierRow
-from tradeline.catalog.pipeline import enrich_row
+from tradeline.catalog.pipeline import enrich_row, system_prompt
+from tradeline.core import workspace
 from tradeline.core.db import connect
 from tradeline.core.llm import LLM
 
@@ -44,8 +45,13 @@ def save_product(job_id: UUID | str, row: SupplierRow, product: EnrichedProduct)
 
 
 def run_job(llm: LLM, payload: dict[str, Any]) -> None:
-    """Queue handler: enrich every row of one job, saving as it goes (safe to retry)."""
+    """Queue handler: enrich every row of one job, saving as it goes (safe to retry).
+
+    The company's workspace is loaded once, so every row of the job uses the same product
+    types and the same system prompt (which keeps the prompt cache warm)."""
     job_id = payload["job_id"]
+    ws = workspace.load()
+    system = system_prompt(ws)
     rows = [SupplierRow.model_validate(r) for r in payload["rows"]]
     with connect() as conn:
         done = {r["supplier_sku"] for r in conn.execute(
@@ -55,7 +61,7 @@ def run_job(llm: LLM, payload: dict[str, Any]) -> None:
         for row in rows:
             if row.supplier_sku in done:
                 continue  # a retried job resumes where it stopped
-            save_product(job_id, row, enrich_row(llm, row))
+            save_product(job_id, row, enrich_row(llm, row, ws=ws, system=system))
     except Exception as exc:
         with connect() as conn:
             conn.execute("UPDATE catalog_jobs SET status = 'failed', error = %s WHERE id = %s",

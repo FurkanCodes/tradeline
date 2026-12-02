@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 
-from tradeline.catalog import store
-from tradeline.catalog.models import EnrichedProduct, Enrichment
+from tradeline.catalog import publish, store, suggest
+from tradeline.catalog.models import EnrichedProduct, Enrichment, SupplierRow
 from tradeline.catalog.pipeline import parse_supplier_csv, to_shopify_csv
+from tradeline.core import credentials, workspace
 from tradeline.core.auth import require
 from tradeline.core.db import connect
 from tradeline.core.settings import get_settings
@@ -15,19 +18,42 @@ from tradeline.core.settings import get_settings
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
 
-@router.post("/jobs", status_code=status.HTTP_202_ACCEPTED)
-async def create_job(request: Request, file: UploadFile,
-                     user: Annotated[dict, Depends(require("catalog:write"))]) -> dict:
+async def _read_feed(file: UploadFile) -> list[SupplierRow]:
     data = await file.read(get_settings().max_upload_bytes + 1)
     if len(data) > get_settings().max_upload_bytes:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large")
     rows = parse_supplier_csv(data)
     if not rows:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "no rows with a SKU column found")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "no rows with a SKU column found")
+    return rows
+
+
+@router.post("/jobs", status_code=status.HTTP_202_ACCEPTED)
+async def create_job(request: Request, file: UploadFile,
+                     user: Annotated[dict, Depends(require("catalog:write"))]) -> dict:
+    rows = await _read_feed(file)
     job_id = store.create_job(user["sub"], file.filename or "upload.csv", rows)
     request.app.state.queues[store.STREAM].enqueue(
         {"job_id": str(job_id), "rows": [r.model_dump() for r in rows]}, idempotency_key=str(job_id))
     return {"job_id": str(job_id), "rows": len(rows)}
+
+
+@router.post("/suggest-product-types")
+async def suggest_product_types(file: UploadFile,
+                                _: Annotated[dict, Depends(require("settings:write"))]) -> dict:
+    """Propose product types for a sample of the uploaded feed. Nothing is saved: the Settings
+    page shows them for review and saves with PUT /api/workspace/product_types."""
+    rows = await _read_feed(file)
+    llm = await run_in_threadpool(credentials.make_llm)
+    if llm is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "Add an Anthropic API key in Settings to get product type suggestions.")
+    ws = await run_in_threadpool(workspace.load)
+    try:
+        types = await run_in_threadpool(suggest.suggest_product_types, llm, rows, ws)
+    except suggest.SuggestError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    return {"product_types": [t.model_dump() for t in types], "rows_sampled": min(len(rows), suggest.SAMPLE_ROWS)}
 
 
 @router.get("/jobs")
@@ -45,7 +71,8 @@ def list_jobs(_: Annotated[dict, Depends(require("catalog:read"))], limit: int =
 def list_products(job_id: str, _: Annotated[dict, Depends(require("catalog:read"))]) -> list[dict]:
     with connect() as conn:
         return conn.execute(
-            """SELECT id, job_id, supplier_sku, source, enrichment, status, issues, attempts, reviewed_by, updated_at
+            """SELECT id, job_id, supplier_sku, source, enrichment, status, issues, attempts, reviewed_by, updated_at,
+                      shopify_product_id, shopify_published_at
                FROM catalog_products WHERE job_id = %s ORDER BY id""", (job_id,)).fetchall()
 
 
@@ -83,4 +110,20 @@ def export_shopify(job_id: str, _: Annotated[dict, Depends(require("catalog:read
     products = [EnrichedProduct(supplier_sku=r["supplier_sku"], status="approved",
                                 enrichment=Enrichment.model_validate(r["enrichment"]),
                                 issues=r["issues"], attempts=r["attempts"]) for r in rows]
-    return to_shopify_csv(products)
+    return to_shopify_csv(products, workspace.load())
+
+
+@router.post("/jobs/{job_id}/publish/shopify")
+def publish_shopify(job_id: UUID, user: Annotated[dict, Depends(require("catalog:review"))],
+                    product_status: Annotated[Literal["draft", "active"], Query(alias="status")] = "draft",
+                    limit: Annotated[int, Query(ge=1, le=publish.MAX_PER_CALL)] = 100) -> dict:
+    """Create the job's approved, not yet published products in the connected Shopify store."""
+    with connect() as conn:
+        if not conn.execute("SELECT 1 FROM catalog_jobs WHERE id = %s", (str(job_id),)).fetchone():
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "no such job")
+    try:
+        return publish.publish_job(str(job_id), user["sub"], status=product_status, limit=limit, ws=workspace.load())
+    except publish.NotConfigured as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    except publish.PublishBusy as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None

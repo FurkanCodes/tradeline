@@ -12,7 +12,7 @@ import re
 from fractions import Fraction
 
 from tradeline.catalog.models import Enrichment, SupplierRow
-from tradeline.catalog.taxonomy import TAXONOMY
+from tradeline.core.workspace import TEMPLATE, ProductType, Workspace
 
 _NUM = re.compile(r"(?<![\w.])(\d+-\d+/\d+|\d+/\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
 
@@ -46,21 +46,27 @@ def _num_in(n: float, pool: set[float]) -> bool:
     return any(abs(n - p) <= 1e-6 * max(1.0, abs(p)) for p in pool)
 
 
-def check(row: SupplierRow, e: Enrichment) -> list[str]:
+def product_type(ws: Workspace | None, key: str) -> ProductType | None:
+    """The workspace's product type with this key, or None (unknown, 'other', a typo...)."""
+    return next((t for t in (ws or TEMPLATE).product_types if t.key == key), None)
+
+
+def check(row: SupplierRow, e: Enrichment, ws: Workspace | None = None) -> list[str]:
     """Return a list of problems; empty means the enrichment is consistent with the source."""
     issues: list[str] = []
     source = row.source_text()
     source_sq = squash(source)
     source_nums = numbers(source)
 
-    category = TAXONOMY.get(e.category)
+    category = product_type(ws, e.category)
     if category is None:
         issues.append(f"category '{e.category}' is not in the taxonomy")
         return issues
 
+    names = {a.name for a in category.attributes}
     seen: set[str] = set()
     for attr in e.attributes:
-        if attr.name not in category.names():
+        if attr.name not in names:
             issues.append(f"attribute '{attr.name}' is not defined for {e.category}")
             continue
         if attr.name in seen:
@@ -87,9 +93,9 @@ def check(row: SupplierRow, e: Enrichment) -> list[str]:
     return issues
 
 
-def missing_required(e: Enrichment) -> list[str]:
-    category = TAXONOMY.get(e.category)
+def missing_required(e: Enrichment, ws: Workspace | None = None) -> list[str]:
+    category = product_type(ws, e.category)
     if category is None:
         return []
     have = {a.name for a in e.attributes}
-    return sorted(category.required() - have)
+    return sorted({a.name for a in category.attributes if a.required} - have)

@@ -250,3 +250,28 @@ button.wide { width: 100%; justify-content: center; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .ok-text { color: var(--ok); }
 .pad { padding: 16px; }
+
+/* settings tabs and company setup */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -6px 0 2px; flex-wrap: wrap; }
+.tabs a { padding: 8px 12px; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 13px; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--ink); }
+.tabs a[aria-current="page"] { color: var(--brand); border-bottom-color: var(--brand); }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+textarea.prose { font-family: inherit; font-size: 13.5px; min-height: 72px; }
+.types { list-style: none; margin: 0; padding: 0; }
+.types > li { border-bottom: 1px solid var(--line); }
+.types > li:last-child { border-bottom: 0; }
+.type-head { padding: 10px 16px; }
+.type-head .link { font-size: 14px; color: var(--ink); }
+.type-edit { padding: 4px 16px 16px; }
+.attrs input[type=text] { padding: 5px 8px; font-size: 13px; }
+.suggest { background: var(--brand-soft); border-bottom: 1px solid var(--line); }
+label.check { display: flex; gap: 8px; align-items: flex-start; font-weight: 400; margin: 6px 0; font-size: 13.5px; }
+label.check .pill { margin-left: 6px; }
+.checklist { list-style: none; margin: 0; padding: 0; }
+.checklist li { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--line); }
+.checklist li:last-child { border-bottom: 0; }
+.checklist .tick { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line-strong); font-size: 12px; font-weight: 700; flex: none; }
+.checklist li.done .tick { background: var(--ok); border-color: var(--ok); color: #fff; }
+.checklist li.done a { color: var(--muted); text-decoration: line-through; }
+@media (max-width: 900px) { .grid-3 { grid-template-columns: 1fr; } }

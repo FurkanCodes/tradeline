@@ -39,3 +39,19 @@ CREATE TABLE IF NOT EXISTS app_config (
     updated_by TEXT NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Every email Tradeline sends: one row per (system, ref), so a quote or reply goes out once.
+CREATE TABLE IF NOT EXISTS sent_emails (
+    id         BIGSERIAL PRIMARY KEY,
+    at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    system     TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    to_addr    TEXT NOT NULL,
+    subject    TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    sent_by    TEXT NOT NULL,
+    status     TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+    error      TEXT,
+    UNIQUE (system, ref)
+);

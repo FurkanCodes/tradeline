@@ -1,5 +1,8 @@
 """Lead intake and lookup.
 
+``POST /leads/{id}/send-reply`` emails the (possibly edited) draft reply through the company's
+SMTP settings, once per lead.
+
 ``POST /leads`` is called by the website form, not a logged-in user, so it is
 authenticated by an HMAC signature (``LEADS_WEBHOOK_SECRET``) instead of a
 bearer token. The body is size-capped *before* it is read in full and the
@@ -14,10 +17,12 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, status
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from tradeline.core import mail, workspace
 from tradeline.core.auth import require
+from tradeline.core.mail import MailError
 from tradeline.core.settings import get_settings
 from tradeline.leads import store
 from tradeline.leads.models import LeadIn, Tier
@@ -92,9 +97,58 @@ def list_leads(_: Annotated[dict, Depends(require("leads:read"))], tier: Tier | 
     return store.list_leads(tier=tier, status=status_, limit=limit)
 
 
+def _sent(lead_id: str) -> dict | None:
+    row = mail.already_sent("leads", lead_id)
+    if row is None:
+        return None
+    return {"to": row["to_addr"], "subject": row["subject"], "body": row["body"], "at": row["at"],
+            "sent_by": row["sent_by"], "message_id": row["message_id"]}
+
+
 @router.get("/{lead_id}")
 def get_lead(lead_id: UUID, _: Annotated[dict, Depends(require("leads:read"))]) -> dict:
     lead = store.get_lead(str(lead_id))
     if lead is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "no such lead")
-    return lead
+    return {**lead, "sent": _sent(str(lead_id))}
+
+
+class SendReplyIn(BaseModel):
+    """Both optional: omitted means the drafted reply as Claude wrote it."""
+
+    subject: str | None = Field(None, min_length=1, max_length=300)
+    body: str | None = Field(None, min_length=1, max_length=20_000)
+
+
+def _default_subject(lead: dict) -> str:
+    inbound = str(lead["lead"].get("subject") or "").strip()  # set when a lead arrived by email
+    if inbound:
+        return inbound if inbound.lower().startswith("re:") else f"Re: {inbound}"
+    if lead.get("reply") and lead["reply"].get("subject"):
+        return lead["reply"]["subject"]
+    return f"Re: your inquiry to {workspace.load().profile.company_name}"
+
+
+@router.post("/{lead_id}/send-reply")
+def send_reply(lead_id: UUID, user: Annotated[dict, Depends(require("leads:write"))],
+               body: SendReplyIn | None = None) -> dict:
+    """Email the reply to the lead, once. A person clicks this after reading (and maybe editing) the draft."""
+    ref = str(lead_id)
+    lead = store.get_lead(ref)
+    if lead is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "no such lead")
+    to = str(lead["lead"].get("email") or "").strip()
+    if not to:
+        raise HTTPException(status.HTTP_409_CONFLICT, "this lead has no email address")
+    if mail.already_sent("leads", ref):
+        raise HTTPException(status.HTTP_409_CONFLICT, "a reply to this lead was already sent")
+    body = body or SendReplyIn()
+    text = body.body or (lead["reply"] or {}).get("body")
+    if not text or not text.strip():
+        raise HTTPException(status.HTTP_409_CONFLICT, "there is no drafted reply; write one to send")
+    subject = (body.subject or _default_subject(lead)).strip()
+    try:
+        mail.send(system="leads", ref=ref, to=to, subject=subject, body=text, actor=user["sub"])
+    except MailError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    return {"lead_id": ref, "sent": _sent(ref)}

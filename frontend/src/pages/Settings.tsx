@@ -1,7 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { api } from "../api";
 import type { ConfigItem, Credential, Me, User } from "../types";
 import { Card, Empty, Loading, PageHead, Spinner, ago, useAction, useApi, useToast } from "../ui";
+import { CompanySection, EmailSection, LeadsSection, ProductTypesSection } from "./Workspace";
+
+const TABS = [
+  { path: "", label: "Keys and people" },
+  { path: "company", label: "Company" },
+  { path: "products", label: "Product types" },
+  { path: "leads", label: "Lead criteria" },
+  { path: "email", label: "Email" },
+];
 
 type SettingsData = { credentials: Credential[]; config: ConfigItem[] };
 
@@ -11,8 +20,39 @@ const MODEL_NOTES: Record<string, string> = {
   "claude-haiku-5-5": "Cheapest and fastest; fine for trying things out.",
 };
 
-export function SettingsPage({ me, onChange }: { me: Me; onChange: () => void }) {
+export function SettingsPage({ me, route, onChange }: { me: Me; route: string[]; onChange: () => void }) {
   const isAdmin = me.scopes.includes("settings:write");
+  const tab = TABS.some((t) => t.path === route[1]) ? route[1] : "";
+  const head = (
+    <>
+      <PageHead title="Settings" sub="Tradeline works as your company: these settings are what every Claude prompt is built from." />
+      <nav className="tabs" aria-label="Settings sections">
+        {TABS.map((t) => (
+          <a key={t.path} href={`#/settings${t.path ? "/" + t.path : ""}`} aria-current={tab === t.path ? "page" : undefined}>
+            {t.label}
+          </a>
+        ))}
+      </nav>
+    </>
+  );
+  const section = {
+    company: <CompanySection canEdit={isAdmin} onSaved={onChange} />,
+    products: <ProductTypesSection canEdit={isAdmin} onSaved={onChange} />,
+    leads: <LeadsSection canEdit={isAdmin} onSaved={onChange} />,
+    email: <EmailSection canEdit={isAdmin} onSaved={onChange} />,
+  }[tab];
+  if (section) {
+    return (
+      <div className="stack">
+        {head}
+        {section}
+      </div>
+    );
+  }
+  return <KeysAndPeople me={me} head={head} isAdmin={isAdmin} onChange={onChange} />;
+}
+
+function KeysAndPeople({ me, head, isAdmin, onChange }: { me: Me; head: ReactNode; isAdmin: boolean; onChange: () => void }) {
   const settings = useApi<SettingsData>("/api/settings");
   const reload = () => {
     void settings.reload();
@@ -20,14 +60,15 @@ export function SettingsPage({ me, onChange }: { me: Me; onChange: () => void })
   };
   return (
     <div className="stack">
-      <PageHead
-        title="Settings"
-        sub="API keys are encrypted before they're stored, and are never shown again. Only the last four characters are kept for reference."
-      />
+      {head}
+      <p className="muted small-text">
+        API keys and passwords are encrypted before they're stored and never shown again; only the last four characters
+        are kept for reference.
+      </p>
       <Loading error={settings.error} loading={settings.loading && !settings.data} />
       {settings.data && (
         <>
-          {settings.data.credentials.map((c) => (
+          {settings.data.credentials.filter((c) => !c.name.endsWith("_password")).map((c) => (
             <CredentialCard key={c.name} cred={c} canEdit={isAdmin} onSaved={reload} />
           ))}
           <ConfigCard items={settings.data.config} canEdit={isAdmin} onSaved={reload} />

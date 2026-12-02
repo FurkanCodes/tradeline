@@ -20,7 +20,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -320,3 +320,92 @@ def sample_leads(_: Annotated[dict, Depends(current_user)]) -> str:
     writer.writeheader()
     writer.writerows(c["lead"] for c in _cases("leads") if c["id"] in wanted)
     return out.getvalue()
+
+
+# ---- the company workspace -------------------------------------------------------------------------
+
+@router.get("/workspace")
+def get_workspace(_: Annotated[dict, Depends(current_user)]) -> dict[str, Any]:
+    from tradeline.core import workspace
+
+    return {"workspace": workspace.load().model_dump(), "configured": workspace.is_configured(),
+            "template": workspace.TEMPLATE.model_dump(),
+            "common_disqualifiers": [d.model_dump() for d in workspace.COMMON_DISQUALIFIERS]}
+
+
+@router.put("/workspace/{part}")
+def put_workspace(part: str, body: Annotated[Any, Body()],
+                  claims: Annotated[dict, Depends(require("settings:write"))]) -> dict[str, Any]:
+    from pydantic import ValidationError
+
+    from tradeline.core import workspace
+
+    try:
+        ws = workspace.patch(part, body, claims["sub"])
+    except ValidationError as exc:
+        msg = "; ".join(f"{'.'.join(str(x) for x in e['loc'])}: {e['msg']}" for e in exc.errors()[:5])
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, msg) from None
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    return {"workspace": ws.model_dump(), "configured": True}
+
+
+# ---- email ---------------------------------------------------------------------------------------------
+
+@router.post("/settings/email/test/{kind}")
+async def test_email(kind: str, _: Annotated[dict, Depends(require("settings:write"))]) -> dict[str, Any]:
+    from tradeline.core import mail
+
+    if kind not in ("smtp", "imap"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "kind must be smtp or imap")
+    return await run_in_threadpool(mail.test_smtp if kind == "smtp" else mail.test_imap)
+
+
+# ---- setup checklist -----------------------------------------------------------------------------------
+
+@router.get("/setup")
+def setup_status(_: Annotated[dict, Depends(current_user)]) -> dict[str, Any]:
+    from tradeline.core import mail, workspace
+
+    with connect() as conn:
+        n = lambda sql: conn.execute(sql).fetchone()["n"]  # noqa: E731
+        products = n("SELECT count(*) AS n FROM rfq_products")
+        customers = n("SELECT count(*) AS n FROM rfq_customers")
+    configured = workspace.is_configured()
+    ws = workspace.load()
+    steps = [
+        {"key": "ai", "label": "Add your Anthropic API key", "to": "settings",
+         "done": credentials.describe_credential("anthropic_api_key")["configured"]},
+        {"key": "company", "label": "Describe your company", "to": "settings/company", "done": configured},
+        {"key": "product_types", "label": "Define your product types and specs", "to": "settings/products",
+         "done": configured and "product_types" in ws.reviewed and len(ws.product_types) > 0,
+         "detail": f"{len(ws.product_types)} product types"},
+        {"key": "catalog", "label": "Import your product catalog and price list (for quoting)", "to": "products",
+         "done": products > 0, "detail": f"{products} products, {customers} customer accounts"},
+        {"key": "leads", "label": "Say what a good lead looks like", "to": "settings/leads",
+         "done": configured and "leads" in ws.reviewed},
+        {"key": "smtp", "label": "Connect email for sending quotes and replies", "to": "settings/email",
+         "done": mail.smtp_settings() is not None},
+        {"key": "imap", "label": "Read RFQs from your inbox (optional)", "to": "settings/email", "optional": True,
+         "done": mail.imap_settings() is not None and credentials.get_config("rfq_inbox_enabled") == "on"},
+        {"key": "shopify", "label": "Connect your Shopify store (optional)", "to": "settings", "optional": True,
+         "done": bool(credentials.get_config("shopify_shop")) and credentials.describe_credential(
+             "shopify_access_token")["configured"]},
+    ]
+    required = [s for s in steps if not s.get("optional")]
+    return {"steps": steps, "done": sum(s["done"] for s in required), "total": len(required)}
+
+
+@router.post("/setup/sample-data")
+def load_sample_data(claims: Annotated[dict, Depends(require("settings:write"))]) -> dict[str, Any]:
+    """Load the sample industrial-distributor setup: profile, product types, 64-SKU catalog with
+    customer tiers, and the demo store. For trying Tradeline before using your own data."""
+    from tradeline.core import workspace
+    from tradeline.rfq.catalog import seed_catalog
+    from tradeline.storeops.store import seed_demo
+
+    workspace.save(workspace.TEMPLATE.model_copy(update={"reviewed": list(workspace.PARTS)}), claims["sub"])
+    products = seed_catalog()
+    seed_demo()
+    credentials.invalidate()
+    return {"products": products, "workspace": "template"}

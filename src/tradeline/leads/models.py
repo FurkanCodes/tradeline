@@ -9,9 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 Tier = Literal["A", "B", "C", "D"]
 TIERS: tuple[Tier, ...] = ("A", "B", "C", "D")
 
-SignalKind = Literal["b2b_model", "company_size", "catalog_complexity", "platform", "budget", "timeline",
-                     "pain_point"]
-DisqualifierKind = Literal["student_or_job_seeker", "vendor_pitch", "spam", "competitor", "b2c_only"]
+# Signal and disqualifier kinds come from the company's workspace (``Workspace.leads``), so the
+# schema cannot list them. The model reads the rubric and names a kind; the pipeline decides
+# whether that kind exists (``pipeline.resolve_disqualifiers``).
 NextAction = Literal["call_within_24h", "reply_and_qualify", "nurture", "no_action"]
 Status = Literal["ready", "needs_review", "disqualified"]
 
@@ -65,15 +65,25 @@ class LeadIn(BaseModel):
         return "\n".join(parts)
 
 
+def kind_key(v: str) -> str:
+    """``"Vendor pitch"`` -> ``"vendor_pitch"``: the form workspace kinds are stored in."""
+    return re.sub(r"[^a-z0-9]+", "_", v.strip().lower()).strip("_")
+
+
 class Signal(BaseModel):
-    kind: SignalKind
+    kind: str = Field(description="Short snake_case name of the signal, as named in the rubric when it is listed")
     detail: str = Field(description="What this tells us about fit, in a few words")
     evidence: str = Field(description="Exact, contiguous quote from the lead or the company page")
     source: Literal["lead", "company_page"]
 
+    @field_validator("kind")
+    @classmethod
+    def _kind(cls, v: str) -> str:
+        return kind_key(v) or "other"
+
 
 class Disqualifier(BaseModel):
-    kind: DisqualifierKind
+    kind: str = Field(description="One of the disqualifier kinds listed in the rubric, exactly as written")
     evidence: str = Field(description="Exact, contiguous quote from the lead or the company page")
 
 

@@ -1,10 +1,41 @@
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { api } from "../api";
 import type { CatalogJob, Product } from "../types";
 import {
   Card, Empty, FileDrop, Highlight, Loading, PageHead, Spinner, Status, ago, download, go, human, useAction,
-  useApi, usd,
+  useApi, useToast, usd,
 } from "../ui";
+
+// Local types for the endpoints only this page uses.
+type WorkspaceInfo = { workspace: { product_types: { key: string; label: string }[] } };
+type JobProduct = Product & { shopify_product_id?: string | null };
+type PublishItem = {
+  product_id: number;
+  supplier_sku: string;
+  status: "published" | "already_published" | "failed";
+  shopify_product_id?: string;
+  admin_url?: string;
+  error?: string;
+  warning?: string;
+};
+type PublishResult = {
+  shop: string;
+  published: number;
+  failed: number;
+  already_published: number;
+  remaining: number;
+  results: PublishItem[];
+};
+
+/** Product type key -> the label the company gave it in Settings (falls back to the key). */
+function useCategoryLabel(): (key: string | null | undefined) => string {
+  const ws = useApi<WorkspaceInfo>("/api/workspace");
+  const labels = useMemo(
+    () => new Map((ws.data?.workspace.product_types ?? []).map((t) => [t.key, t.label] as const)),
+    [ws.data],
+  );
+  return useCallback((key) => (key ? labels.get(key) ?? human(key) : "—"), [labels]);
+}
 
 export function CatalogPage({ route, onChange }: { route: string[]; onChange: () => void }) {
   if (route[1] === "job" && route[2]) return <JobView jobId={route[2]} onChange={onChange} />;
@@ -19,6 +50,7 @@ function CatalogHome({ onChange }: { onChange: () => void }) {
     pollMs: 4000, shouldPoll: () => !!jobs.data && busyJob(jobs.data),
   });
   const { busy, run } = useAction();
+  const categoryLabel = useCategoryLabel();
 
   const upload = async (file: Blob, name: string) => {
     const form = new FormData();
@@ -99,7 +131,7 @@ function CatalogHome({ onChange }: { onChange: () => void }) {
       {review.data?.length === 0 && (
         <Card><Empty title="Nothing to review">Products Claude couldn't fully verify will show up here.</Empty></Card>
       )}
-      {review.data?.map((p) => <ReviewCard key={p.id} product={p} onDecided={decided} />)}
+      {review.data?.map((p) => <ReviewCard key={p.id} product={p} categoryLabel={categoryLabel} onDecided={decided} />)}
     </div>
   );
 }
@@ -112,7 +144,11 @@ function sourceText(src: Record<string, unknown>): { title: string; rest: [strin
   return { title, rest };
 }
 
-function ReviewCard({ product, onDecided }: { product: Product; onDecided?: () => void }) {
+function ReviewCard({ product, categoryLabel, onDecided }: {
+  product: Product;
+  categoryLabel: (key: string | null | undefined) => string;
+  onDecided?: () => void;
+}) {
   const { busy, run } = useAction();
   const e = product.enrichment;
   const quotes = e?.attributes.map((a) => a.evidence) ?? [];
@@ -127,7 +163,7 @@ function ReviewCard({ product, onDecided }: { product: Product; onDecided?: () =
     <section className="card">
       <div className="hd">
         <code>{product.supplier_sku}</code>
-        {e?.category ? <span className="pill">{human(e.category)}</span> : <span className="pill bad">No category</span>}
+        {e?.category ? <span className="pill">{categoryLabel(e.category)}</span> : <span className="pill bad">No category</span>}
         {e && <span className="muted small-text">confidence {Math.round(e.confidence * 100)}%</span>}
         <span className="spacer" />
         {product.status && <Status value={product.status} />}
@@ -198,15 +234,30 @@ function JobView({ jobId, onChange }: { jobId: string; onChange: () => void }) {
   const job = useApi<CatalogJob>(`/catalog/jobs/${jobId}`, {
     pollMs: 2500, shouldPoll: (j) => j.status === "queued" || j.status === "running",
   });
-  const products = useApi<Product[]>(`/catalog/products?job_id=${jobId}`, {
+  const products = useApi<JobProduct[]>(`/catalog/products?job_id=${jobId}`, {
     pollMs: 2500, shouldPoll: () => !job.data || job.data.status === "queued" || job.data.status === "running",
   });
   const [filter, setFilter] = useState<"all" | "needs_review" | "approved" | "rejected">("all");
   const [open, setOpen] = useState<number | null>(null);
   const { busy, run } = useAction();
+  const toast = useToast();
+  const categoryLabel = useCategoryLabel();
+  const [published, setPublished] = useState<PublishResult | null>(null);
   const exportCsv = async () => {
     const csv = await run("export", () => api<string>(`/catalog/jobs/${jobId}/export/shopify.csv`));
     if (csv !== undefined) download(`${job.data?.source_name.replace(/\.csv$/i, "") ?? "catalog"}-shopify.csv`, csv);
+  };
+  const toPublish = (products.data ?? []).filter((p) => p.status === "approved" && !p.shopify_product_id).length;
+  const publishShopify = async () => {
+    const res = await run("publish", () =>
+      api<PublishResult>(`/catalog/jobs/${jobId}/publish/shopify`, { method: "POST" }));
+    if (!res) return;
+    setPublished(res);
+    const parts = [`${res.published} created as drafts in ${res.shop}`];
+    if (res.failed) parts.push(`${res.failed} failed`);
+    if (res.remaining) parts.push(`${res.remaining} left: publish again to continue`);
+    toast(parts.join(", "), res.failed > 0);
+    void products.reload();
   };
   const list = (products.data ?? []).filter((p) => filter === "all" || p.status === filter);
   const counts = job.data?.by_status ?? {};
@@ -216,9 +267,15 @@ function JobView({ jobId, onChange }: { jobId: string; onChange: () => void }) {
         title={job.data?.source_name ?? "Feed"}
         sub={<a href="#/catalog">← All feeds</a>}
         right={
-          <button onClick={exportCsv} disabled={!!busy || !counts.approved}>
-            {busy === "export" && <Spinner />} Export approved for Shopify
-          </button>
+          <div className="row">
+            <button onClick={exportCsv} disabled={!!busy || !counts.approved}>
+              {busy === "export" && <Spinner />} Export approved for Shopify
+            </button>
+            <button className="primary" onClick={publishShopify} disabled={!!busy || toPublish === 0}
+                    title={toPublish === 0 ? "No approved products waiting to be published" : undefined}>
+              {busy === "publish" && <Spinner />} Publish approved to Shopify{toPublish > 0 ? ` (${toPublish})` : ""}
+            </button>
+          </div>
         }
       />
       <Loading error={job.error} loading={job.loading && !job.data} />
@@ -231,6 +288,16 @@ function JobView({ jobId, onChange }: { jobId: string; onChange: () => void }) {
         </div>
       )}
       {job.data?.error && <div className="banner" role="alert">This feed failed: {job.data.error}</div>}
+      {published && published.results.some((r) => r.status === "failed" || r.warning) && (
+        <Card title="Shopify publish problems" sub="Fix the cause and publish again: products already created are skipped."
+              right={<button className="small" onClick={() => setPublished(null)}>Dismiss</button>}>
+          <ul className="issues">
+            {published.results.filter((r) => r.status === "failed" || r.warning).map((r) => (
+              <li key={r.product_id}><code>{r.supplier_sku}</code>: {r.error ?? r.warning}</li>
+            ))}
+          </ul>
+        </Card>
+      )}
       <div className="row" role="tablist">
         {(["all", "needs_review", "approved", "rejected"] as const).map((f) => (
           <button key={f} role="tab" aria-selected={filter === f} className={`small${filter === f ? " primary" : ""}`}
@@ -244,14 +311,15 @@ function JobView({ jobId, onChange }: { jobId: string; onChange: () => void }) {
           <Empty title={products.data?.length ? "None in this filter" : "Waiting for the first rows…"} />
         ) : (
           <table>
-            <thead><tr><th>SKU</th><th>Title</th><th>Category</th><th>Status</th></tr></thead>
+            <thead><tr><th>SKU</th><th>Title</th><th>Category</th><th>Status</th><th>Shopify</th></tr></thead>
             <tbody>
               {list.map((p) => (
                 <tr key={p.id} className="click" onClick={() => setOpen(open === p.id ? null : p.id)}>
                   <td><code>{p.supplier_sku}</code></td>
                   <td>{p.enrichment?.title ?? <span className="muted">—</span>}</td>
-                  <td>{p.enrichment?.category ? human(p.enrichment.category) : "—"}</td>
+                  <td>{categoryLabel(p.enrichment?.category)}</td>
                   <td><Status value={p.status} /></td>
+                  <td>{p.shopify_product_id ? <span className="pill">On Shopify</span> : <span className="muted">—</span>}</td>
                 </tr>
               ))}
             </tbody>
@@ -261,6 +329,7 @@ function JobView({ jobId, onChange }: { jobId: string; onChange: () => void }) {
       {open !== null && products.data?.find((p) => p.id === open) && (
         <ReviewCard
           product={products.data.find((p) => p.id === open)!}
+          categoryLabel={categoryLabel}
           onDecided={() => {
             void products.reload();
             void job.reload();

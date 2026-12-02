@@ -24,3 +24,8 @@ CREATE TABLE IF NOT EXISTS catalog_products (
     UNIQUE (job_id, supplier_sku)
 );
 CREATE INDEX IF NOT EXISTS catalog_products_review ON catalog_products (status, updated_at) WHERE status = 'needs_review';
+
+-- Shopify publishing: the product created for an approved row, so publishing again skips it.
+ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS shopify_shop TEXT;
+ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS shopify_product_id TEXT;
+ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS shopify_published_at TIMESTAMPTZ;

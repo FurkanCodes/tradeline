@@ -1,8 +1,15 @@
 # Tradeline
 
-Four Claude-powered systems that take over manual operations work at B2B industrial
-eCommerce companies (distributors and manufacturers of valves, bearings, fittings,
-fasteners and motors). Each one has a measured eval.
+Four Claude-powered systems that take over manual operations work at a B2B seller: a
+distributor, manufacturer or wholesaler of any kind. Each one has a measured eval.
+
+Nothing is hard-wired to one industry. In the console you describe your company, define your
+product types and the specs that matter (or let Claude propose them from a sample of your
+feed), import your own price list and customer accounts, and say what a good lead looks like.
+Every prompt is built from that. Approved quotes and lead replies go out from your own mailbox
+over SMTP, RFQs can be read straight from an IMAP folder, and approved products publish to
+your Shopify store as drafts. A sample industrial-distributor setup (the one the eval sets were
+labeled against) can be loaded with one click to try it first.
 
 | System | Manual work it replaces | Shape |
 | :--- | :--- | :--- |
@@ -98,17 +105,22 @@ claude mcp add tradeline-storeops -- uv run --directory /path/to/tradeline trade
 
 A React + TypeScript app (Vite) in `frontend/`, served by FastAPI:
 
-- **Overview**: what's waiting for a person across all four systems, spend, and recent activity.
+- **Overview**: a setup checklist until your company is set up, then what's waiting for a
+  person across all four systems, spend, and recent activity.
 - **Catalog**: upload a supplier CSV, watch it process, and review flagged products side by side.
   The supplier text has the evidence for each extracted spec highlighted. Export approved
-  products as a Shopify CSV.
+  products as a Shopify CSV, or publish them straight to your store as drafts.
 - **Quotes**: paste an RFQ email to get the matched lines, deterministic pricing, the flags to
-  check and a draft reply, then approve it.
+  check and a draft reply, then approve it and send it from your mailbox. With IMAP on, RFQs
+  arriving in a folder become quotes on their own.
+- **Price list**: import your products and prices (CSV from your ERP or a spreadsheet) and your
+  customer accounts with tier discounts or contract prices. Quotes are priced from these.
 - **Leads**: import a CSV and see each lead's tier, the quoted signals behind it, and the
-  draft first reply.
+  draft first reply, which you can edit and send.
 - **Store ops**: live store numbers, an assistant that answers from the store's tools, and an
   approval queue for every change it proposes.
-- **Settings**: API keys (encrypted at rest with Fernet, never returned, checked with Anthropic
+- **Settings**: company profile, product types, lead criteria, email (SMTP/IMAP with presets
+  for Google Workspace, Microsoft 365, Zoho and Fastmail), API keys (encrypted at rest with Fernet, never returned, checked with Anthropic
   before saving), model choice, Shopify connection, and people (admin or member roles).
 
 Sign-in uses an HttpOnly, SameSite=Strict session cookie, plus a CSRF header on every write.
