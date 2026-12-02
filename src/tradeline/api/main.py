@@ -13,7 +13,7 @@ from tradeline.core.queue import Queue
 from tradeline.core.settings import get_settings
 
 ROUTED_SYSTEMS = ("catalog", "rfq", "leads")
-QUEUED_SYSTEMS = ("catalog", "leads")
+QUEUED_SYSTEMS = ("catalog", "rfq", "leads")
 
 
 def build_queues(client: redis.Redis) -> dict[str, Queue]:

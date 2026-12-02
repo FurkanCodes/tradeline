@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8000)
 
-    sub.add_parser("worker", help="process queued catalog and lead jobs")
+    sub.add_parser("worker", help="process queued catalog, RFQ and lead jobs")
     sub.add_parser("init-db", help="create or update database tables")
 
     m = sub.add_parser("mcp", help="run the store-ops MCP server")
