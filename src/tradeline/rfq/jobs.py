@@ -1,7 +1,5 @@
-"""Placeholder queue contract (replaced when the system is built)."""
+"""Queue contract: every system with background work exposes STREAM and handle()."""
 
-STREAM = "rfq:inbound"
+from tradeline.rfq.store import STREAM, handle
 
-
-def handle(llm, payload):
-    raise NotImplementedError
+__all__ = ["STREAM", "handle"]
