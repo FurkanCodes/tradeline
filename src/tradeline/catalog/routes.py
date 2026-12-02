@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, status
+from fastapi.responses import PlainTextResponse
+
+from tradeline.catalog import store
+from tradeline.catalog.models import EnrichedProduct, Enrichment
+from tradeline.catalog.pipeline import parse_supplier_csv, to_shopify_csv
+from tradeline.core.auth import require
+from tradeline.core.db import connect
+from tradeline.core.settings import get_settings
+
+router = APIRouter(prefix="/catalog", tags=["catalog"])
+
+
+@router.post("/jobs", status_code=status.HTTP_202_ACCEPTED)
+async def create_job(request: Request, file: UploadFile,
+                     user: Annotated[dict, Depends(require("catalog:write"))]) -> dict:
+    data = await file.read(get_settings().max_upload_bytes + 1)
+    if len(data) > get_settings().max_upload_bytes:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "file too large")
+    rows = parse_supplier_csv(data)
+    if not rows:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "no rows with a SKU column found")
+    job_id = store.create_job(user["sub"], file.filename or "upload.csv", rows)
+    request.app.state.queues[store.STREAM].enqueue(
+        {"job_id": str(job_id), "rows": [r.model_dump() for r in rows]}, idempotency_key=str(job_id))
+    return {"job_id": str(job_id), "rows": len(rows)}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str, _: Annotated[dict, Depends(require("catalog:read"))]) -> dict:
+    with connect() as conn:
+        job = conn.execute("SELECT * FROM catalog_jobs WHERE id = %s", (job_id,)).fetchone()
+        if not job:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "no such job")
+        counts = conn.execute(
+            "SELECT status, count(*) AS n FROM catalog_products WHERE job_id = %s GROUP BY status", (job_id,)
+        ).fetchall()
+    return {**job, "by_status": {c["status"]: c["n"] for c in counts}}
+
+
+@router.get("/review")
+def review(_: Annotated[dict, Depends(require("catalog:read"))], limit: int = 50) -> list[dict]:
+    return store.review_queue(min(limit, 200))
+
+
+@router.post("/review/{product_id}")
+def decide(product_id: int, decision: Literal["approve", "reject"],
+           user: Annotated[dict, Depends(require("catalog:review"))]) -> dict:
+    if not store.decide(product_id, decision, user["sub"]):
+        raise HTTPException(status.HTTP_409_CONFLICT, "product is not waiting for review")
+    return {"product_id": product_id, "decision": decision}
+
+
+@router.get("/jobs/{job_id}/export/shopify.csv", response_class=PlainTextResponse)
+def export_shopify(job_id: str, _: Annotated[dict, Depends(require("catalog:read"))]) -> str:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT supplier_sku, enrichment, issues, attempts FROM catalog_products "
+            "WHERE job_id = %s AND status = 'approved'", (job_id,)).fetchall()
+    products = [EnrichedProduct(supplier_sku=r["supplier_sku"], status="approved",
+                                enrichment=Enrichment.model_validate(r["enrichment"]),
+                                issues=r["issues"], attempts=r["attempts"]) for r in rows]
+    return to_shopify_csv(products)
