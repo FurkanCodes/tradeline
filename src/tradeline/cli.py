@@ -33,6 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("system", choices=["catalog", "rfq", "storeops", "leads"])
     e.add_argument("--limit", type=int)
     e.add_argument("--workers", type=int, default=4)
+    e.add_argument("--embedded-db", action="store_true",
+                   help="start a throwaway local Postgres (pgserver) for evals that need one")
+
+    sub.add_parser("seed-rfq", help="load the sample RFQ catalog and customers")
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -59,13 +63,30 @@ def main(argv: list[str] | None = None) -> int:
 
         print(issue_token(args.subject, args.scopes))
     elif args.cmd == "eval":
+        from tradeline.core.db import apply_schemas, init_pool
         from tradeline.core.evals import run_eval
         from tradeline.core.llm import ClaudeLLM
 
+        if args.system == "storeops":  # the agent works against the seeded demo store
+            if args.embedded_db:
+                import tempfile
+
+                import pgserver
+
+                init_pool(pgserver.get_server(tempfile.mkdtemp(prefix="tl-eval-"), cleanup_mode="stop").get_uri())
+            else:
+                init_pool()
+            apply_schemas()
         spec = importlib.import_module(f"tradeline.{args.system}.evalspec").build()
         report = run_eval(spec, ClaudeLLM(), limit=args.limit, workers=args.workers)
         print(json.dumps({k: report[k] for k in ("eval", "model", "cases", "passed", "errors",
                                                  "metrics", "usage", "cost_per_case_usd")}, indent=2))
+    elif args.cmd == "seed-rfq":
+        from tradeline.core.db import apply_schemas
+        from tradeline.rfq.catalog import seed_catalog
+
+        apply_schemas()
+        print(f"seeded {seed_catalog()} products")
     return 0
 
 
