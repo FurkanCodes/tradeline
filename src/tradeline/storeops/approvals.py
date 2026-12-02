@@ -153,3 +153,23 @@ def finish(row: dict, approver: str, via: str, status: str, result: dict[str, An
             (approver, row["action"] if status == "executed" else f"{row['action']}.failed",
              Jsonb({"action_id": str(row["id"]), "args": row["args"], "requested_by": row["requested_by"],
                     "via": via, "result": result})))
+
+
+def reject(action_id: str, actor: str) -> bool:
+    """Decline a pending action; it can no longer be approved."""
+    with connect() as conn:
+        row = conn.execute(
+            "UPDATE storeops_pending_actions SET status = 'rejected', decided_by = %s, decided_at = now() "
+            "WHERE id::text = %s AND status = 'pending' RETURNING *", (actor, action_id)).fetchone()
+        if row is not None:
+            conn.execute("INSERT INTO audit_log (system, actor, action, detail) VALUES ('storeops', %s, %s, %s)",
+                         (actor, f"{row['action']}.rejected", Jsonb({"action_id": action_id, "args": row["args"]})))
+    return row is not None
+
+
+def recent_decisions(limit: int = 20) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            "SELECT id, created_at, requested_by, action, args, preview, status, decided_by, decided_at, result "
+            "FROM storeops_pending_actions WHERE status <> 'pending' ORDER BY decided_at DESC NULLS LAST LIMIT %s",
+            (limit,)).fetchall()

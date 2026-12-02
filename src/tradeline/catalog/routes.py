@@ -30,6 +30,25 @@ async def create_job(request: Request, file: UploadFile,
     return {"job_id": str(job_id), "rows": len(rows)}
 
 
+@router.get("/jobs")
+def list_jobs(_: Annotated[dict, Depends(require("catalog:read"))], limit: int = 50) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            """SELECT j.*, coalesce(c.by_status, '{}'::jsonb) AS by_status FROM catalog_jobs j
+               LEFT JOIN LATERAL (SELECT jsonb_object_agg(status, n) AS by_status FROM
+                   (SELECT status, count(*) AS n FROM catalog_products p WHERE p.job_id = j.id GROUP BY status) s
+               ) c ON true
+               ORDER BY j.created_at DESC LIMIT %s""", (min(limit, 200),)).fetchall()
+
+
+@router.get("/products")
+def list_products(job_id: str, _: Annotated[dict, Depends(require("catalog:read"))]) -> list[dict]:
+    with connect() as conn:
+        return conn.execute(
+            """SELECT id, job_id, supplier_sku, source, enrichment, status, issues, attempts, reviewed_by, updated_at
+               FROM catalog_products WHERE job_id = %s ORDER BY id""", (job_id,)).fetchall()
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, _: Annotated[dict, Depends(require("catalog:read"))]) -> dict:
     with connect() as conn:

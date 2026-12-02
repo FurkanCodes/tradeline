@@ -39,6 +39,11 @@ def submit(rfq: RFQInput, request: Request, user: Annotated[dict, Depends(requir
     return {"rfq_id": str(rfq_id), "duplicate": not created}
 
 
+@router.get("")
+def list_rfqs(_: Annotated[dict, Depends(require("rfq:read"))], limit: int = 50) -> list[dict]:
+    return store.list_rfqs(min(limit, 200))
+
+
 @router.get("/{rfq_id}")
 def get_rfq(rfq_id: UUID, _: Annotated[dict, Depends(require("rfq:read"))]) -> dict:
     found = store.get_rfq(rfq_id)

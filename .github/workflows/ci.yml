@@ -33,8 +33,41 @@ jobs:
       - run: uv run ruff check src tests
       - run: uv run pytest -q
 
-  docker:
+  console:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t tradeline:ci .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build  # type-checks, then builds
+
+  compose:
+    # The whole stack from a clean checkout with no .env: build, start, and check the console,
+    # first-run setup, sign-in and the API all answer.
+    runs-on: ubuntu-latest
+    env:
+      TRADELINE_SETUP_CODE: CI-SETUP-CODE
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Smoke test
+        run: |
+          set -eu
+          curl -fsS http://localhost:8000/healthz
+          curl -fsS http://localhost:8000/ | grep -q '/static/assets/'
+          curl -fsS http://localhost:8000/api/auth/state | grep -q '"needs_setup":true'
+          curl -fsS -c jar -H 'Content-Type: application/json' http://localhost:8000/api/auth/setup             -d '{"setup_code":"CI-SETUP-CODE","email":"ci@example.com","name":"CI","password":"ci-password-123"}'
+          curl -fsS -b jar http://localhost:8000/api/overview | grep -q '"ai_ready":false'
+          curl -fsS -b jar http://localhost:8000/storeops/snapshot | grep -q '"sales"'
+          docker compose ps
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down -v

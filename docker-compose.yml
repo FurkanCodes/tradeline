@@ -1,12 +1,26 @@
-# Local stack: Postgres, Redis, the API, a worker, and the store-ops MCP server over HTTP.
-#   cp .env.example .env   # add ANTHROPIC_API_KEY and real secrets
-#   docker compose up --build
+# Postgres, Redis, the API + web console, two workers, and the store-ops MCP server.
+#
+#   docker compose up --build        then open http://localhost:8000
+#
+# No .env is needed: secrets are generated on first start and kept in the `appdata` volume,
+# and you add your Anthropic API key in the console (Settings). The first-run setup code
+# for the admin account is printed by:  docker compose logs api
+#
+# Optional .env (see .env.example) to pin secrets or pass keys from the environment instead.
 x-app: &app
   build: .
-  env_file: .env
+  image: tradeline:local
+  env_file:
+    - path: .env
+      required: false
   environment:
     DATABASE_URL: postgresql://tradeline:tradeline@postgres:5432/tradeline
     REDIS_URL: redis://redis:6379/0
+    TRADELINE_DATA_DIR: /data
+    # From your shell or .env, if set (compose reads .env for these too).
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    TRADELINE_SETUP_CODE: ${TRADELINE_SETUP_CODE:-}
+  volumes: [appdata:/data]
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -36,20 +50,25 @@ services:
 
   api:
     <<: *app
-    ports: ["8000:8000"]
+    ports: ["${TRADELINE_PORT:-8000}:8000"]
 
   worker:
     <<: *app
     command: ["tradeline", "worker"]
     deploy: { replicas: 2 }
     healthcheck: { disable: true }
+    depends_on:
+      api: { condition: service_healthy }  # the API creates the tables and secrets first
 
   mcp:
     <<: *app
     command: ["tradeline", "mcp", "--transport", "streamable-http"]
-    ports: ["8001:8000"]
+    ports: ["${TRADELINE_MCP_PORT:-8001}:8000"]
     healthcheck: { disable: true }
+    depends_on:
+      api: { condition: service_healthy }
 
 volumes:
   pgdata:
   redisdata:
+  appdata:

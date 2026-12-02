@@ -1,0 +1,11 @@
+.git
+.venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.env
+.tradeline
+.pgdata
+frontend/node_modules
+src/tradeline/web/static
+evals/results/*.json

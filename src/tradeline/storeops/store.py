@@ -134,9 +134,15 @@ def seed_demo(path: Path | str = DEFAULT_SEED) -> dict:
 
 
 def store_from_env() -> Store:
-    """``STOREOPS_BACKEND=shopify`` talks to a real shop; anything else uses the demo store."""
-    if os.environ.get("STOREOPS_BACKEND", "demo") == "shopify":
-        from tradeline.storeops.shopify import ShopifyStore
+    """The store set in the console (Settings), else ``STOREOPS_BACKEND``: ``shopify`` talks to a
+    real shop, anything else uses the demo store."""
+    from tradeline.core.credentials import get_config, get_credential
 
-        return ShopifyStore.from_env()
+    if get_config("storeops_backend") == "shopify":
+        from tradeline.storeops.shopify import DEFAULT_API_VERSION, ShopifyStore
+
+        shop, token = get_config("shopify_shop"), get_credential("shopify_access_token")
+        if not shop or not token:
+            raise StoreError("the Shopify store needs a store domain and an Admin API access token (Settings)")
+        return ShopifyStore(shop, token, os.environ.get("SHOPIFY_API_VERSION", DEFAULT_API_VERSION))
     return DemoStore()

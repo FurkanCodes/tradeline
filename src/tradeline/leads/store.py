@@ -36,6 +36,17 @@ class _NoProvider:
         return None
 
 
+class _WebWithSamples:
+    """The web, except for the fictional ``.example`` sample companies, which come from the
+    bundled fixture pages (``.example`` never resolves, so the web could not serve them)."""
+
+    def __init__(self) -> None:
+        self.web, self.samples = WebProvider(), FixtureProvider()
+
+    def fetch(self, domain: str):
+        return (self.samples if domain.endswith(".example") else self.web).fetch(domain)
+
+
 @lru_cache
 def default_provider() -> Provider:
     """``LEADS_ENRICHMENT``: ``web`` (default), ``fixture`` (offline demo) or ``off``."""
@@ -44,7 +55,7 @@ def default_provider() -> Provider:
         return FixtureProvider()
     if mode == "off":
         return _NoProvider()
-    return WebProvider()
+    return _WebWithSamples()
 
 
 def submit(queue: Queue, lead: LeadIn, source: str) -> dict[str, Any]:

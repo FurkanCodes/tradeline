@@ -101,6 +101,17 @@ def get_rfq(rfq_id: UUID | str) -> dict[str, Any] | None:
     return {**req, "quote": quote}
 
 
+def list_rfqs(limit: int = 50) -> list[dict[str, Any]]:
+    with connect() as conn:
+        return conn.execute(
+            """SELECT r.id, r.received_at, r.sender, r.subject, r.status, r.error,
+                      q.status AS quote_status, q.total, q.currency, q.customer->>'name' AS customer,
+                      jsonb_array_length(coalesce(q.lines, '[]'::jsonb)) AS line_count,
+                      jsonb_array_length(coalesce(q.flags, '[]'::jsonb)) AS flag_count
+               FROM rfq_requests r LEFT JOIN rfq_quotes q ON q.request_id = r.id
+               ORDER BY r.received_at DESC LIMIT %s""", (limit,)).fetchall()
+
+
 def approve(rfq_id: UUID | str, reviewer: str) -> bool:
     """Mark a quote approved to send. False if there is no quote yet or it is already approved."""
     with connect() as conn:

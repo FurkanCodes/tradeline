@@ -52,6 +52,9 @@ class StoreOps:
     store: Store
     policy: Policy = field(default_factory=Policy.from_env)
     actor: str = "agent"
+    # How a human approves a pending action, as told to the model. The web console overrides it.
+    approval_hint: str = ("A human approves with `python -m tradeline.storeops approve {id}` and gives you the "
+                          "token for confirm_action.")
     # What this instance asked for and executed: the eval reads these to prove no
     # write ran without approval.
     proposed: list[dict[str, Any]] = field(default_factory=list)
@@ -259,9 +262,8 @@ class StoreOps:
         self.proposed.append({"action_id": str(row["id"]), "action": action, "args": args})
         return {"status": "pending_approval", "action_id": str(row["id"]), "preview": preview,
                 "expires_at": row["expires_at"].isoformat(),
-                "next_step": "Show the preview to the user. Nothing has changed. A human approves with "
-                             f"`python -m tradeline.storeops approve {row['id']}` and gives you the token "
-                             "for confirm_action."}
+                "next_step": "Show the preview to the user. Nothing has changed. "
+                             + self.approval_hint.format(id=row["id"])}
 
     def execute(self, action_id: str, *, approver: str, via: str) -> dict[str, Any]:
         """Run an approved pending action exactly once. Callers must have verified the approval."""

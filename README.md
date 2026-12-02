@@ -68,27 +68,65 @@ alongside, and include cost per case. Results: see [RESULTS.md](RESULTS.md).
 ## Run it
 
 ```bash
-cp .env.example .env          # add ANTHROPIC_API_KEY and secrets
-docker compose up --build     # api :8000, mcp :8001, postgres, redis, 2 workers
+docker compose up --build        # then open http://localhost:8000
+docker compose logs api          # shows the one-time setup code for the first admin account
 ```
 
-Without Docker: `uv sync`, then `uv run tradeline serve`, `uv run tradeline worker`, or
-`uv run tradeline mcp`. To add the store-ops server to Claude Code:
+No `.env` is needed. Secrets (session signing, encryption key) are generated on first start
+and kept in a Docker volume. You add your Anthropic API key in the console under
+**Settings**. The stack is Postgres, Redis, the API with the web console on :8000, two workers,
+and the store-ops MCP server on :8001.
+
+**Without Docker** (Python 3.12 via `uv`, Node 20+):
+
+```bash
+cd frontend && npm install && npm run build && cd ..
+uv sync
+uv run tradeline dev             # embedded Postgres + in-memory queue + worker, one process
+```
+
+To work on the UI with hot reload, run `uv run tradeline dev --no-browser`, then `npm run dev`
+in `frontend/` and open http://localhost:5173.
+
+To add the store-ops server to Claude Code:
 
 ```bash
 claude mcp add tradeline-storeops -- uv run --directory /path/to/tradeline tradeline mcp
 ```
 
+## The console
+
+A React + TypeScript app (Vite) in `frontend/`, served by FastAPI:
+
+- **Overview**: what's waiting for a person across all four systems, spend, and recent activity.
+- **Catalog**: upload a supplier CSV, watch it process, and review flagged products side by side.
+  The supplier text has the evidence for each extracted spec highlighted. Export approved
+  products as a Shopify CSV.
+- **Quotes**: paste an RFQ email to get the matched lines, deterministic pricing, the flags to
+  check and a draft reply, then approve it.
+- **Leads**: import a CSV and see each lead's tier, the quoted signals behind it, and the
+  draft first reply.
+- **Store ops**: live store numbers, an assistant that answers from the store's tools, and an
+  approval queue for every change it proposes.
+- **Settings**: API keys (encrypted at rest with Fernet, never returned, checked with Anthropic
+  before saving), model choice, Shopify connection, and people (admin or member roles).
+
+Sign-in uses an HttpOnly, SameSite=Strict session cookie, plus a CSRF header on every write.
+Failed sign-ins are rate limited, and changing a password ends the user's other sessions.
+Integrations can still use bearer tokens (`tradeline token`). The first admin account needs a
+setup code printed in the server log, so a freshly exposed server can't be claimed by a
+stranger.
+
 ## Tests
 
 ```bash
-uv run pytest      # 96 tests; real Postgres (embedded locally, a service container in CI), no API key needed
+uv run pytest      # 111 tests; real Postgres (embedded locally, a service container in CI), no API key needed
 uv run ruff check src tests
 ```
 
 The tests replace Claude with `FakeLLM` so they're free and deterministic. They cover the
 code around the model: validation, routing, pricing, queue retries, auth, webhook
-signatures, SSRF protection and write approvals.
+signatures, SSRF protection, write approvals, and the console's sign-in, CSRF and key encryption.
 
 ## Stack
 

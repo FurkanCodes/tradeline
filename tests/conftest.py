@@ -4,13 +4,19 @@ an in-memory Redis, and an authenticated API client. No test calls Claude."""
 from __future__ import annotations
 
 import os
+import tempfile
 
-import fakeredis
-import pytest
-from fastapi.testclient import TestClient
+# Before tradeline is imported: generated secrets go to a throwaway folder, and the app
+# starts with empty tables (no demo catalog or store) so tests control their own data.
+os.environ.setdefault("TRADELINE_DATA_DIR", tempfile.mkdtemp(prefix="tl-test-"))
+os.environ["TRADELINE_DEMO_DATA"] = "0"
 
-from tradeline.core.auth import issue_token
-from tradeline.core.db import apply_schemas, connect, init_pool
+import fakeredis  # noqa: E402
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from tradeline.core.auth import issue_token  # noqa: E402
+from tradeline.core.db import apply_schemas, connect, init_pool  # noqa: E402
 
 
 @pytest.fixture(scope="session")

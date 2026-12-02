@@ -7,3 +7,6 @@ __pycache__/
 .pgdata/
 evals/results/*.json
 !evals/results/.gitkeep
+.tradeline/
+src/tradeline/web/static/
+frontend/node_modules/

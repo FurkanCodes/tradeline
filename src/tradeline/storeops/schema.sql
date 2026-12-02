@@ -52,9 +52,13 @@ CREATE TABLE IF NOT EXISTS storeops_pending_actions (
     args         JSONB NOT NULL,
     preview      TEXT NOT NULL,
     status       TEXT NOT NULL DEFAULT 'pending'
-                 CHECK (status IN ('pending', 'executing', 'executed', 'failed')),
+                 CHECK (status IN ('pending', 'executing', 'executed', 'failed', 'rejected')),
     decided_by   TEXT,
     decided_at   TIMESTAMPTZ,
     result       JSONB
 );
 CREATE INDEX IF NOT EXISTS storeops_pending_open ON storeops_pending_actions (created_at DESC) WHERE status = 'pending';
+-- Databases created before 'rejected' existed: widen the check in place.
+ALTER TABLE storeops_pending_actions DROP CONSTRAINT IF EXISTS storeops_pending_actions_status_check;
+ALTER TABLE storeops_pending_actions ADD CONSTRAINT storeops_pending_actions_status_check
+    CHECK (status IN ('pending', 'executing', 'executed', 'failed', 'rejected'));
