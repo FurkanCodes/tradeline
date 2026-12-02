@@ -44,7 +44,7 @@ def _stub_client(responses):
     calls = []
 
     def parse(**kwargs):
-        calls.append(kwargs)
+        calls.append({**kwargs, "messages": list(kwargs["messages"])})  # snapshot: the loop mutates the list
         return responses.pop(0)
 
     client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(parse=parse)))
