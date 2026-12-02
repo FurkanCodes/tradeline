@@ -1,0 +1,55 @@
+# Local stack: Postgres, Redis, the API, a worker, and the store-ops MCP server over HTTP.
+#   cp .env.example .env   # add ANTHROPIC_API_KEY and real secrets
+#   docker compose up --build
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql://tradeline:tradeline@postgres:5432/tradeline
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: tradeline
+      POSTGRES_PASSWORD: tradeline
+      POSTGRES_DB: tradeline
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tradeline"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  api:
+    <<: *app
+    ports: ["8000:8000"]
+
+  worker:
+    <<: *app
+    command: ["tradeline", "worker"]
+    deploy: { replicas: 2 }
+    healthcheck: { disable: true }
+
+  mcp:
+    <<: *app
+    command: ["tradeline", "mcp", "--transport", "streamable-http"]
+    ports: ["8001:8000"]
+    healthcheck: { disable: true }
+
+volumes:
+  pgdata:
+  redisdata:
